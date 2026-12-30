@@ -9,7 +9,10 @@ contract CrowdFund {
     /// Errors //////
     /////////////////
 
-    // Errors go here...
+    error NotOpenToWithdraw();
+    error WithdrawTransferFailed(address to, uint256 amount);
+    error TooEarly(uint256 deadline, uint256 currentTimestamp);
+    error AlreadyCompleted();
 
     //////////////////////
     /// State Variables //
@@ -17,17 +20,30 @@ contract CrowdFund {
 
     FundingRecipient public fundingRecipient;
 
+    // Số ETH mỗi địa chỉ đã góp, dùng để hoàn tiền nếu gây quỹ thất bại
+    mapping(address => uint256) public balances;
+
+    // Chỉ bật khi hết hạn mà chưa đủ threshold
+    bool public openToWithdraw;
+
+    // Khi deploy lên testnet, đổi 30 seconds thành 2 hours
+    uint256 public deadline = block.timestamp + 2 hours;
+
+    uint256 public constant threshold = 1 ether;
+
     ////////////////
     /// Events /////
     ////////////////
 
-    // Events go here...
+    event Contribution(address, uint256);
 
     ///////////////////
     /// Modifiers /////
     ///////////////////
 
+    // Chặn mọi thao tác sau khi quỹ đã chuyển đi, để ETH không bị kẹt trong contract
     modifier notCompleted() {
+        if (fundingRecipient.completed()) revert AlreadyCompleted();
         _;
     }
 
@@ -43,19 +59,42 @@ contract CrowdFund {
     /// Functions /////
     ///////////////////
 
-    function contribute() public payable {}
+    function contribute() public payable notCompleted {
+        balances[msg.sender] += msg.value;
+        emit Contribution(msg.sender, msg.value);
+    }
 
-    function withdraw() public {}
+    function withdraw() public notCompleted {
+        if (!openToWithdraw) revert NotOpenToWithdraw();
 
-    function execute() public {}
+        // Đưa số dư về 0 trước khi chuyển tiền để chống tấn công reentrancy
+        uint256 balance = balances[msg.sender];
+        balances[msg.sender] = 0;
 
-    receive() external payable {}
+        (bool success, ) = msg.sender.call{ value: balance }("");
+        if (!success) revert WithdrawTransferFailed(msg.sender, balance);
+    }
+
+    function execute() public notCompleted {
+        if (block.timestamp <= deadline) revert TooEarly(deadline, block.timestamp);
+
+        if (address(this).balance >= threshold) {
+            fundingRecipient.complete{ value: address(this).balance }();
+        } else {
+            openToWithdraw = true;
+        }
+    }
+
+    // ETH gửi thẳng vào địa chỉ contract cũng được tính là góp quỹ
+    receive() external payable {
+        contribute();
+    }
 
     ////////////////////////
     /// View Functions /////
     ////////////////////////
 
     function timeLeft() public view returns (uint256) {
-        return 0;
+        return deadline > block.timestamp ? deadline - block.timestamp : 0;
     }
 }
